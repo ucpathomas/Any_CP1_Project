@@ -17,7 +17,7 @@
 #include <time.h>     /* time (srand 시드용) */
 #include <string.h>   /* strcpy */
 
-/* ---------------- 기본 상수 ---------------- */
+ /* ---------------- 기본 상수 ---------------- */
 #define PLAYER_NUM   2    /* 플레이어 수 */
 #define ROUND_MAX    6    /* 총 라운드 수 (12개 족보 중 6개만 채움) */
 #define DICE_NUM     5    /* 주사위 개수 */
@@ -25,6 +25,14 @@
 #define AUG_NUM      12   /* 전체 증강 개수 */
 #define AUG_CHOICE   3    /* 라운드마다 보여줄 증강 카드 수 */
 #define BASE_REROLL  2    /* 기본 재굴림 횟수 (총 3번 굴림) */
+
+/* ---------------- 제한 시간 (초) ---------------- */
+#define TIME_TURN       90   /* 한 턴 전체 (이 시간이 끝나면 남은 선택은 모두 자동)     */
+#define TIME_AUG        15   /* 증강 카드 고르기        (시간 초과 시 랜덤 카드)        */
+#define TIME_KEEP       20   /* 고정할 주사위 고르기    (시간 초과 시 재굴림 종료)      */
+#define TIME_CATEGORY   20   /* 족보 고르기             (시간 초과 시 최고 점수 족보)   */
+#define TIME_SUB        10   /* 증강 효과 입력 (주사위 번호, 눈) (시간 초과 시 무작위)  */
+#define INPUT_TIMEOUT  (-1)  /* read_int_timeout 이 시간 초과일 때 돌려주는 값 */
 
 /* ---------------- 족보 번호 (score[], used[] 의 인덱스) ---------------- */
 #define COMBO_ACES        0
@@ -63,7 +71,7 @@
  *  구조체
  * ============================================================ */
 
-/* 증강 1개 */
+ /* 증강 1개 */
 typedef struct {
     int  id;            /* 증강 번호 (0 ~ AUG_NUM-1) */
     char name[30];      /* 증강 이름 */
@@ -101,7 +109,7 @@ extern char combo_name[COMBO_NUM][20];   /* 족보 이름 문자열 */
  *  주사위 dice[], 고정 여부 keep[] 는 play_turn() 안에서 선언한다.
  * ============================================================ */
 
-/* ---------- ① 시작/설정 블록 ---------- */
+ /* ---------- ① 시작/설정 블록 ---------- */
 void show_title(void);                                    /* 타이틀·간단 규칙 출력 */
 void init_game(Player p[], Augment aug_list[]);           /* srand, 플레이어 초기화, 증강 목록 채우기 */
 void init_player(Player p[], int idx, char name[], int is_ai); /* p[idx] 한 명 초기화 */
@@ -117,15 +125,16 @@ void reroll(int dice[], int keep[]);                      /* keep[i]==0 인 주�
 /* ---------- ③ 점수 블록 ---------- */
 int  check_combo(int dice[], int combo);                  /* 해당 족보 조건 충족이면 1, 아니면 0 */
 int  calc_score(int dice[], int combo);                   /* 해당 족보의 기본 점수 (미충족이면 0) */
-int  select_category(Player p[], int me, int dice[]);     /* 사람이 족보 선택 → 족보 번호 반환 */
+int  select_category(Player p[], int me, int dice[]);     /* 사람이 족보 선택 → 족보 번호 반환 (시간 제한) */
+int  auto_category(Player p[], int me, int dice[]);       /* 시간 초과 시 자동 선택 : 예상 점수가 가장 높은 족보 */
 int  apply_bonus(Player p[], int me, int base_score);     /* score_mult, score_plus 적용한 최종 점수 */
 void update_total(Player p[], int me);                    /* score[] 합 + bonus 로 total 갱신 */
 
 /* ---------- ④ 증강 블록 ---------- */
 void offer_augment(Augment aug_list[], int choice[]);     /* choice[0~2] 에 후보 증강 번호 3개 뽑기 */
-int  pick_augment(int choice[]);                          /* 사람이 1~3 입력 → 고른 증강 번호 반환 */
+int  pick_augment(Augment aug_list[], int choice[]);       /* 사람이 1~3 입력(시간 제한) → 고른 증강 번호, 시간 초과 시 랜덤 */
 void apply_augment(Player p[], int me, int enemy, Augment aug_list[], int aug_idx, int dice[]);
-                                                          /* 증강 효과 적용 (type 에 따라 분기) */
+/* 증강 효과 적용 (type 에 따라 분기) */
 void attack_enemy(Player p[], int me, int enemy, Augment a); /* 방해 공작 / 점수 강탈 */
 int  random_grade(void);                                  /* 확률로 등급 결정 (전설은 낮은 확률) */
 
@@ -140,8 +149,16 @@ void show_result(Player p[]);                             /* 최종 점수와 �
 
 /* ---------- 보조 함수 ---------- */
 int  read_int(int min, int max);                          /* min~max 숫자를 입력받을 때까지 반복 */
+void start_turn_timer(void);                              /* 한 턴 제한 시간 시작 (play_turn 맨 처음) */
+int  calc_limit(int sec);                                 /* sec 와 한 턴 남은 시간 중 작은 값 */
+int  read_line_timeout(char prompt[], char line[], int size, int sec);
+/* 제한 시간 안에 한 줄 입력 (입력 1 / 시간 초과 0) */
+int  read_int_timeout(char prompt[], int min, int max, int sec);
+/* 제한 시간 안에 min~max 숫자 입력 (시간 초과면 INPUT_TIMEOUT) */
+int  read_int_random(char label[], int min, int max, int sec);
+/* 제한 시간 안에 입력, 시간 초과면 무작위 값 선택 */
 void wait_enter(void);                                    /* 엔터 입력 대기 */
 void set_augment(Augment aug_list[], int i, char name[], char desc[],
-                 int grade, int type, int value);         /* 증강 1개 채우기 */
+    int grade, int type, int value);         /* 증강 1개 채우기 */
 
 #endif /* FUNC_H */
