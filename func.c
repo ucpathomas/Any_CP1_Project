@@ -1,12 +1,6 @@
+#define _CRT_SECURE_NO_WARNINGS
 #include "func.h"
-
-#ifdef _WIN32
-#include <conio.h>            /* _kbhit, _getch (키 입력을 엔터 없이 바로 읽기) */
-#else
-#include <termios.h>
-#include <unistd.h>
-#include <sys/select.h>
-#endif
+#include <conio.h>
 
 /* ============================================================
  *  전역 데이터
@@ -21,7 +15,7 @@ char combo_name[COMBO_NUM][20] = {
  *  보조 함수
  * ============================================================ */
 
- /* min ~ max 사이 숫자를 입력받을 때까지 반복 */
+ // min ~ max 사이 숫자를 입력받을 때까지 반복
 int read_int(int min, int max)
 {
     char line[100];
@@ -40,56 +34,17 @@ int read_int(int min, int max)
 }
 
 /* ============================================================
- *  제한 시간 입력 도구
- *   key_ready() : 눌린 키가 있는지 확인 (기다리지 않음)
- *   key_get()   : 눌린 키 하나 읽기
- *   now_ms()    : 현재 시각 (밀리초)
- *   sleep_ms()  : 잠깐 쉬기
- *   raw_on/off(): 엔터 없이 키를 바로 읽도록 설정 (윈도우는 필요 없음)
+ *  제한 시간 입력 도구 (윈도우 전용)
+ *   _kbhit() : 눌린 키가 있는지 확인 (기다리지 않음)
+ *   _getch() : 눌린 키 하나를 엔터 없이 바로 읽기
+ *   clock()  : 프로그램이 시작된 뒤 지난 시간 (윈도우에서는 1000분의 1초 단위)
  * ============================================================ */
-#ifdef _WIN32
-static int  key_ready(void) { return _kbhit(); }
-static int  key_get(void) { return _getch(); }
-static long now_ms(void) { return (long)(clock() * 1000.0 / CLOCKS_PER_SEC); }
-static void sleep_ms(int ms) { (void)ms; }          /* 윈도우 : 쉬지 않고 계속 확인 */
-static int  raw_on(void) { return 1; }
-static void raw_off(void) {}
-#else
-static struct termios saved_term;
-static int  key_ready(void)
+static long now_ms(void)                /* 현재 시각 (밀리초) */
 {
-    fd_set s;
-    struct timeval tv = { 0, 0 };
-    FD_ZERO(&s);
-    FD_SET(0, &s);
-    return select(1, &s, NULL, NULL, &tv) > 0;
+    return (long)(clock() * 1000.0 / CLOCKS_PER_SEC);
 }
-static int  key_get(void)
-{
-    unsigned char ch;
-    if (read(0, &ch, 1) == 1) { return ch; }
-    return -1;
-}
-static long now_ms(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (long)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
-}
-static void sleep_ms(int ms) { usleep(ms * 1000); }
-static int  raw_on(void)
-{
-    struct termios t;
-    if (tcgetattr(0, &saved_term) != 0) { return 0; }   /* 터미널이 아니면 사용 불가 */
-    t = saved_term;
-    t.c_lflag &= ~(ICANON | ECHO);
-    tcsetattr(0, TCSANOW, &t);
-    return 1;
-}
-static void raw_off(void) { tcsetattr(0, TCSANOW, &saved_term); }
-#endif
 
-static long g_turn_start_ms = 0;        /* 이번 턴이 시작된 시각 */
+static long g_turn_start_ms = 0;        // 이번 턴이 시작된 시각
 
 /* start_ms 부터 limit 초 중 남은 초 (올림). 0 이하면 시간 끝 */
 static int remain_sec(long start_ms, int limit)
@@ -122,21 +77,10 @@ int read_line_timeout(char prompt[], char line[], int size, int sec)
     line[0] = '\0';
     if (sec <= 0) { return 0; }
 
-    /* 키보드를 직접 읽을 수 없는 환경(입력이 파일 등)에서는 시간 제한 없이 평소처럼 입력 */
-    if (raw_on() == 0) {
-        printf("%s >> ", prompt);
-        if (fgets(line, size, stdin) == NULL) {
-            printf("\n입력이 끝나서 게임을 종료합니다.\n");
-            exit(0);
-        }
-        return 1;
-    }
-
     start_ms = now_ms();
     while (1) {
         left = remain_sec(start_ms, sec);
         if (left <= 0) {                                   /* 시간 초과 */
-            raw_off();
             printf("\n");
             return 0;
         }
@@ -145,24 +89,19 @@ int read_line_timeout(char prompt[], char line[], int size, int sec)
             fflush(stdout);
             last_left = left;
         }
-        if (key_ready() == 0) {                            /* 눌린 키가 없으면 잠깐 쉬고 다시 확인 */
-            sleep_ms(30);
+        if (_kbhit() == 0) {                               /* 눌린 키가 없으면 다시 확인 */
             continue;
         }
 
-        ch = key_get();
+        ch = _getch();
         if (ch == '\r' || ch == '\n') {                    /* 엔터 : 입력 끝 */
-            raw_off();
             printf("\n");
             return 1;
         }
         if (ch == 0 || ch == 224) {                        /* 방향키 같은 특수키는 두 번에 걸쳐 들어옴 : 무시 */
-            key_get();
+            _getch();
         }
-        else if (ch == 27) {                               /* ESC 계열 : 남은 입력까지 버림 */
-            while (key_ready()) { key_get(); }
-        }
-        else if ((ch == 8 || ch == 127) && len > 0) {      /* 백스페이스 */
+        else if (ch == 8 && len > 0) {                     /* 백스페이스 */
             len--;
             line[len] = '\0';
             printf("\b \b");
@@ -223,7 +162,7 @@ void wait_enter(void)
     }
 }
 
-/* 증강 1개의 정보를 채운다 */
+// 증강 1개의 정보 입력
 void set_augment(Augment aug_list[], int i, char name[], char desc[],
     int grade, int type, int value)
 {
@@ -241,9 +180,7 @@ void set_augment(Augment aug_list[], int i, char name[], char desc[],
 
 void show_title(void)
 {
-#ifdef _WIN32
     system("chcp 65001 > nul");   /* 윈도우 콘솔에서 한글이 깨지지 않게 (맨 처음에 실행) */
-#endif
     printf("\n");
     printf("  ==================================================\n");
     printf("    Y A C H T   D I C E   :   A U G M E N T\n");
@@ -263,10 +200,10 @@ void init_game(Player p[], Augment aug_list[])
     srand((unsigned int)time(NULL));
 
     /* 플레이어 설정 */
-    init_player(p, 0, "PLAYER 1", 0);
-    init_player(p, 1, "PLAYER 2", 0);
+    init_player(p, 0, "PLAYER 1");
+    init_player(p, 1, "PLAYER 2");
 
-    /* 증강 목록 (일반 4개 / 희귀 5개 / 전설 3개) */
+    /* 증강 목록 (일반 4개 / 희귀 5개 / 전설 4개) */
     set_augment(aug_list, 0, "한 번 더!", "이번 턴 재굴림 +1",
         GRADE_NORMAL, AUG_REROLL_PLUS, 1);
     set_augment(aug_list, 1, "행운의 1", "주사위 1개를 원하는 눈으로 변경",
@@ -291,14 +228,15 @@ void init_game(Player p[], Augment aug_list[])
         GRADE_LEGEND, AUG_STEAL, 10);
     set_augment(aug_list, 11, "카오스", "주사위 5개 전부 재굴림 후 점수 x2",
         GRADE_LEGEND, AUG_CHAOS, 2);
+    set_augment(aug_list, 12, "터질듯한 주사위", "상대의 다음 턴 주사위 1개를 사용할 수 없게 함 (1턴)",
+        GRADE_LEGEND, AUG_BOOM, 1);
 }
 
-void init_player(Player p[], int idx, char name[], int is_ai)
+void init_player(Player p[], int idx, char name[])
 {
     int i;
 
     strcpy(p[idx].name, name);
-    p[idx].is_ai = is_ai;
     for (i = 0; i < COMBO_NUM; i++) {
         p[idx].score[i] = 0;
         p[idx].used[i] = 0;
@@ -308,6 +246,7 @@ void init_player(Player p[], int idx, char name[], int is_ai)
     p[idx].reroll_max = BASE_REROLL;
     p[idx].score_mult = 1;
     p[idx].score_plus = 0;
+    p[idx].dice_lost = 0;
     p[idx].aug_count = 0;
 }
 
@@ -330,6 +269,16 @@ void play_turn(Player p[], int me, int enemy, Augment aug_list[], int round)
     printf("   라운드 %d / %d   -   %s 의 차례\n", round, ROUND_MAX, p[me].name);
     printf("##################################################\n");
 
+    /* 상대의 [방해공작] 에 걸렸다면 안내 */
+    if (p[me].reroll_max < BASE_REROLL) {
+        printf("\n 밸브는 3을 모릅니다. 당신의 재굴림 횟수도 3을 까먹었네요. \n",
+            p[me].reroll_max);
+    }
+    // 상대의 [터져서 없어짐 수고하세요]에 걸렸다면 안내
+    if (p[me].dice_lost > 0) {
+        printf("\n 주사위 1개가 터져서 없어졌습니다 수고하세요\n",
+            DICE_NUM - p[me].dice_lost);
+    }
     /* 1. 증강 선택 */
     offer_augment(aug_list, choice);
     print_augment_cards(aug_list, choice);
@@ -340,11 +289,13 @@ void play_turn(Player p[], int me, int enemy, Augment aug_list[], int round)
         keep[i] = 0;
     }
     roll_dice(dice);
+    remove_dice(dice, keep, p[me].dice_lost);   /* 봉인된 주사위 없애기 */
     printf("\n [첫 번째 굴림]\n");
     print_dice(dice, keep);
 
     /* 3. 증강 적용 (주사위를 바꾸는 증강이 있어서 굴린 뒤에 적용) */
     apply_augment(p, me, enemy, aug_list, aug_idx, dice);
+    remove_dice(dice, keep, p[me].dice_lost);   /* 증강으로 되살아나지 않게 다시 없애기 */
     printf("\n [증강 적용 후 주사위]\n");
     print_dice(dice, keep);
 
@@ -353,6 +304,7 @@ void play_turn(Player p[], int me, int enemy, Augment aug_list[], int round)
     while (left > 0) {
         printf("\n 남은 재굴림 : %d회\n", left);
         select_keep(keep);
+        remove_dice(dice, keep, p[me].dice_lost);   /* 봉인된 주사위는 항상 고정 상태 */
 
         kept = 0;
         for (i = 0; i < DICE_NUM; i++) {
@@ -386,6 +338,7 @@ void play_turn(Player p[], int me, int enemy, Augment aug_list[], int round)
     p[me].reroll_max = BASE_REROLL;
     p[me].score_mult = 1;
     p[me].score_plus = 0;
+    p[me].dice_lost = 0;                /* 주사위 봉인은 1턴만 적용 */
 
     print_scoreboard(p);
     wait_enter();
@@ -434,6 +387,17 @@ void reroll(int dice[], int keep[])
         if (keep[i] == 0) {
             dice[i] = rand() % 6 + 1;
         }
+    }
+}
+
+/* 봉인된 주사위 처리 : 뒤쪽 번호부터 lost 개를 0(없음)으로 만들고 고정 표시 (최소 1개는 남김) */
+void remove_dice(int dice[], int keep[], int lost)
+{
+    int i;
+
+    for (i = 0; i < lost && i < DICE_NUM - 1; i++) {
+        dice[DICE_NUM - 1 - i] = 0;
+        keep[DICE_NUM - 1 - i] = 1;
     }
 }
 
@@ -550,7 +514,7 @@ int select_category(Player p[], int me, int dice[])
     }
 }
 
-/* 시간 초과 때 쓰는 자동 선택 : 아직 안 쓴 족보 중 예상 점수가 가장 높은 족보 번호 */
+// 시간 초과 시 미선택 족보 중 예상 점수가 가장 높은 족보를 자동 선택
 int auto_category(Player p[], int me, int dice[])
 {
     int i, score;
@@ -648,6 +612,7 @@ void apply_augment(Player p[], int me, int enemy, Augment aug_list[], int aug_id
     Augment a = aug_list[aug_idx];
     int t = a.type;
     int i, v, src, dst;
+    int active = DICE_NUM - p[me].dice_lost;   /* 이번 턴 사용할 수 있는 주사위 수 */
 
     /* 보유 증강 기록 */
     if (p[me].aug_count < ROUND_MAX) {
@@ -662,7 +627,7 @@ void apply_augment(Player p[], int me, int enemy, Augment aug_list[], int aug_id
         printf("     재굴림이 %d회가 되었습니다!\n", p[me].reroll_max);
     }
     else if (t == AUG_SET_DIE) {
-        dst = read_int_random("바꿀 주사위 번호", 1, DICE_NUM, TIME_SUB) - 1;
+        dst = read_int_random("바꿀 주사위 번호", 1, active, TIME_SUB) - 1;
         v = read_int_random("바꿀 눈", 1, 6, TIME_SUB);
         dice[dst] = v;
         printf("     %d번 주사위가 %d(으)로 바뀌었습니다!\n", dst + 1, v);
@@ -691,12 +656,12 @@ void apply_augment(Player p[], int me, int enemy, Augment aug_list[], int aug_id
         printf("     재굴림은 최대 1회, 대신 점수 x%d 입니다!\n", a.value);
     }
     else if (t == AUG_COPY_DIE) {
-        src = read_int_random("복사할 주사위 번호", 1, DICE_NUM, TIME_SUB) - 1;
-        dst = read_int_random("덮어쓸 주사위 번호", 1, DICE_NUM, TIME_SUB) - 1;
+        src = read_int_random("복사할 주사위 번호", 1, active, TIME_SUB) - 1;
+        dst = read_int_random("덮어쓸 주사위 번호", 1, active, TIME_SUB) - 1;
         dice[dst] = dice[src];
         printf("     %d번 주사위의 눈을 %d번에 복사했습니다!\n", src + 1, dst + 1);
     }
-    else if (t == AUG_SABOTAGE || t == AUG_STEAL) {
+    else if (t == AUG_SABOTAGE || t == AUG_STEAL || t == AUG_BOOM) {
         attack_enemy(p, me, enemy, a);
     }
     else if (t == AUG_GAMBLER) {
@@ -712,15 +677,20 @@ void apply_augment(Player p[], int me, int enemy, Augment aug_list[], int aug_id
     }
     else if (t == AUG_YACHT_GUARD) {
         v = read_int_random("만들 눈", 1, 6, TIME_SUB);
-        for (i = 0; i < DICE_NUM; i++) {
+        for (i = 0; i < active; i++) {
             dice[i] = v;
         }
-        printf("     주사위 5개가 모두 %d이(가) 되었습니다! YACHT!\n", v);
+        if (active == DICE_NUM) {
+            printf("     주사위 5개가 모두 %d이(가) 되었습니다! YACHT!\n", v);
+        }
+        else {
+            printf("     사용 가능한 주사위 %d개가 모두 %d이(가) 되었습니다!\n", active, v);
+        }
     }
     else if (t == AUG_CHAOS) {
         roll_dice(dice);
         p[me].score_mult *= a.value;
-        printf("     주사위 5개를 전부 다시 굴렸고, 이번 턴 점수 x%d !\n", a.value);
+        printf("     주사위 %d개를 전부 다시 굴렸고, 이번 턴 점수 x%d !\n", active, a.value);
     }
 }
 
@@ -748,6 +718,14 @@ void attack_enemy(Player p[], int me, int enemy, Augment a)
         update_total(p, me);
         printf("     %s 에게서 %d점을 빼앗았습니다!\n", p[enemy].name, amount);
     }
+    else if (a.type == AUG_BOOM) {
+        p[enemy].dice_lost += a.value;
+        if (p[enemy].dice_lost > DICE_NUM - 1) {
+            p[enemy].dice_lost = DICE_NUM - 1;      /* 주사위는 최소 1개 남김 */
+        }
+        printf("     %s 의 다음 턴 주사위가 %d개로 줄었습니다!\n",
+            p[enemy].name, DICE_NUM - p[enemy].dice_lost);
+    }
 }
 
 /* ============================================================
@@ -757,7 +735,7 @@ void attack_enemy(Player p[], int me, int enemy, Augment a)
 void print_dice(int dice[], int keep[])
 {
     char face[7][3][10] = {
-        {"", "", ""},
+        {"|  \\ /  |", "|   X   |", "|  / \\  |"},
         {"|       |", "|   o   |", "|       |"},
         {"| o     |", "|       |", "|     o |"},
         {"| o     |", "|   o   |", "|     o |"},
@@ -783,7 +761,10 @@ void print_dice(int dice[], int keep[])
     }
     printf("\n");
     for (i = 0; i < DICE_NUM; i++) {
-        if (keep[i] == 1) {
+        if (dice[i] == 0) {
+            printf("   [X]     ");
+        }
+        else if (keep[i] == 1) {
             printf("  *[%d]*    ", i + 1);
         }
         else {

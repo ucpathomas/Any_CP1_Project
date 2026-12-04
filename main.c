@@ -7,8 +7,8 @@
 
 int main(void)
 {
-    Player  p[PLAYER_NUM];        /* 플레이어 2명 */
-    Augment aug_list[AUG_NUM];    /* 전체 증강 목록 */
+    Player  p[PLAYER_NUM];        // 플레이어 2명
+    Augment aug_list[AUG_NUM];    // 전체 증강 목록 
     int round;
     int i;
 
@@ -18,7 +18,7 @@ int main(void)
     round = 1;
     while (check_end(round) == 0) {
         for (i = 0; i < PLAYER_NUM; i++) {
-            /* i 번 플레이어가 턴 진행, 상대는 (1 - i) */
+            // i 번 플레이어가 턴 진행, 상대는 (1 - i)
             play_turn(p, i, 1 - i, aug_list, round);
         }
         round++;
