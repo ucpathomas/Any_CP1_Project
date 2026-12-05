@@ -1,6 +1,9 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include "func.h"
 #include <conio.h>
+#include "raylib.h"
+#include "raymath.h"
+#include "rlgl.h"
 
 /* ============================================================
  *  전역 데이터
@@ -175,6 +178,148 @@ void set_augment(Augment aug_list[], int i, char name[], char desc[],
 }
 
 /* ============================================================
+ *  3D 주사위 애니메이션 (raylib)
+ * ============================================================ */
+#define DIE_SIZE      1.4f
+#define ROLL_SEC  1.6f    /* 구르는 시간 */
+#define SHOW_SEC  0.9f    /* 결과를 보여주는 시간 */
+
+ /* 눈 v 가 위를 향하는 자세 */
+static Quaternion face_up(int v)
+{
+    Vector3 x = { 1, 0, 0 };
+    Vector3 z = { 0, 0, 1 };
+
+    switch (v) {
+    case 2:  return QuaternionFromAxisAngle(x, -PI / 2);
+    case 3:  return QuaternionFromAxisAngle(z, PI / 2);
+    case 4:  return QuaternionFromAxisAngle(z, -PI / 2);
+    case 5:  return QuaternionFromAxisAngle(x, PI / 2);
+    case 6:  return QuaternionFromAxisAngle(x, PI);
+    default: return QuaternionIdentity();   /* 1 */
+    }
+}
+
+/* 원점에 주사위 하나 그리기 */
+static void draw_die(Color body)
+{
+    /* 눈 1~6 이 있는 면의 방향 (마주 보는 면의 합 = 7) */
+    static const Vector3 normal[6] = {
+        { 0, 1, 0 }, { 0, 0, 1 }, { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, -1 }, { 0, -1, 0 }
+    };
+    /* 눈 위치 (면 안에서의 좌표) */
+    static const int pip[6][6][2] = {
+        { {0,0} },
+        { {-1,-1}, {1,1} },
+        { {-1,-1}, {0,0}, {1,1} },
+        { {-1,-1}, {-1,1}, {1,-1}, {1,1} },
+        { {-1,-1}, {-1,1}, {0,0}, {1,-1}, {1,1} },
+        { {-1,-1}, {-1,0}, {-1,1}, {1,-1}, {1,0}, {1,1} }
+    };
+    Vector3 origin = { 0, 0, 0 };
+    int f, k;
+
+    DrawCube(origin, DIE_SIZE, DIE_SIZE, DIE_SIZE, body);
+    DrawCubeWires(origin, DIE_SIZE, DIE_SIZE, DIE_SIZE, DARKGRAY);
+
+    for (f = 0; f < 6; f++) {
+        Vector3 n = normal[f];
+        Vector3 u = { n.y, n.z, n.x };               /* 면 위의 가로 방향 */
+        Vector3 v = Vector3CrossProduct(n, u);       /* 면 위의 세로 방향 */
+
+        for (k = 0; k <= f; k++) {
+            Vector3 pos = Vector3Scale(n, DIE_SIZE / 2);
+            pos = Vector3Add(pos, Vector3Scale(u, pip[f][k][0] * DIE_SIZE * 0.26f));
+            pos = Vector3Add(pos, Vector3Scale(v, pip[f][k][1] * DIE_SIZE * 0.26f));
+            DrawSphere(pos, 0.12f, (f == 0) ? RED : BLACK);
+        }
+    }
+}
+
+static void animate_dice(const int dice[], const int keep[])
+{
+    Camera3D cam = { 0 };
+    Vector3 axis[DICE_NUM];
+    float time = 0.0f;
+    int i;
+
+    unsigned int seed = (unsigned int)rand();   /* InitWindow 가 난수 시드를 바꾸므로 미리 저장 */
+
+    SetTraceLogLevel(LOG_WARNING);          /* 콘솔에 raylib 로그가 섞이지 않게 */
+    SetConfigFlags(FLAG_MSAA_4X_HINT);
+    InitWindow(900, 500, "Yacht Dice");
+    SetTargetFPS(60);
+
+    cam.position = (Vector3){ 0.0f, 11.0f, 7.0f };
+    cam.target = (Vector3){ 0.0f, 0.0f, 0.0f };
+    cam.up = (Vector3){ 0.0f, 1.0f, 0.0f };
+    cam.fovy = 40.0f;
+    cam.projection = CAMERA_PERSPECTIVE;
+
+    /* 주사위마다 다른 회전축 (raylib 난수 함수 사용) */
+    for (i = 0; i < DICE_NUM; i++) {
+        Vector3 a = { (float)GetRandomValue(1, 10), (float)GetRandomValue(-10, 10),
+                      (float)GetRandomValue(-10, 10) };
+        axis[i] = Vector3Normalize(a);
+    }
+
+    while (time < ROLL_SEC + SHOW_SEC && !WindowShouldClose()) {
+        float t = time / ROLL_SEC;
+        float remain;
+        if (t > 1.0f) t = 1.0f;
+        remain = 1.0f - t;
+
+        BeginDrawing();
+        ClearBackground((Color) { 25, 100, 60, 255 });
+        BeginMode3D(cam);
+
+        for (i = 0; i < DICE_NUM; i++) {
+            Vector3 pos = { (i - 2) * 2.4f, DIE_SIZE / 2, 0.0f };
+            Quaternion q = face_up(dice[i]);
+
+            if (dice[i] == 0) continue;     /* 봉인된 주사위 */
+
+            if (keep[i] == 0) {             /* 구르는 주사위 : 점점 느려지며 착지 */
+                float angle = remain * remain * remain * 8.0f * PI;
+                q = QuaternionMultiply(QuaternionFromAxisAngle(axis[i], angle), q);
+                pos.y += fabsf(sinf(t * 3.0f * PI)) * 3.0f * remain;
+            }
+
+            rlPushMatrix();
+            rlTranslatef(pos.x, pos.y, pos.z);
+            rlMultMatrixf(MatrixToFloat(QuaternionToMatrix(q)));
+            draw_die((keep[i] == 1) ? GOLD : RAYWHITE);
+            rlPopMatrix();
+        }
+
+        EndMode3D();
+
+        for (i = 0; i < DICE_NUM; i++) {
+            Vector3 under = { (i - 2) * 2.4f, 0.0f, 1.8f };
+            Vector2 s = GetWorldToScreen(under, cam);
+            const char* label = (dice[i] == 0) ? "[X]" :
+                (keep[i] == 1) ? TextFormat("%d KEEP", i + 1) : TextFormat("%d", i + 1);
+            DrawText(label, (int)s.x - MeasureText(label, 24) / 2, (int)s.y, 24, WHITE);
+        }
+
+        EndDrawing();
+        time += GetFrameTime();
+    }
+
+    CloseWindow();
+    srand(seed);
+}
+
+/* 3D 애니메이션을 보여주고, 걸린 시간은 턴 제한 시간에서 빼 준다 */
+static void show_roll(int dice[], int keep[])
+{
+    long before = now_ms();
+    animate_dice(dice, keep);
+    g_turn_start_ms += now_ms() - before;
+    while (_kbhit()) { _getch(); }      /* 애니메이션 중에 누른 키는 버림 */
+}
+
+/* ============================================================
  *  ① 시작/설정 블록
  * ============================================================ */
 
@@ -290,12 +435,16 @@ void play_turn(Player p[], int me, int enemy, Augment aug_list[], int round)
     }
     roll_dice(dice);
     remove_dice(dice, keep, p[me].dice_lost);   /* 봉인된 주사위 없애기 */
+    show_roll(dice, keep);                      /* 3D 굴림 */
     printf("\n [첫 번째 굴림]\n");
     print_dice(dice, keep);
 
     /* 3. 증강 적용 (주사위를 바꾸는 증강이 있어서 굴린 뒤에 적용) */
     apply_augment(p, me, enemy, aug_list, aug_idx, dice);
     remove_dice(dice, keep, p[me].dice_lost);   /* 증강으로 되살아나지 않게 다시 없애기 */
+    if (aug_list[aug_idx].type == AUG_CHAOS) {  /* 카오스는 전부 다시 굴림 */
+        show_roll(dice, keep);
+    }
     printf("\n [증강 적용 후 주사위]\n");
     print_dice(dice, keep);
 
@@ -319,6 +468,7 @@ void play_turn(Player p[], int me, int enemy, Augment aug_list[], int round)
 
         reroll(dice, keep);
         left--;
+        show_roll(dice, keep);                  /* 3D 굴림 */
         printf("\n [재굴림 결과]\n");
         print_dice(dice, keep);
     }
